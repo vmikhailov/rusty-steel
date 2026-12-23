@@ -107,12 +107,28 @@ pub fn ensure_installed_and_shortcut() -> Result<PathBuf, String> {
              $sc = $ws.CreateShortcut('{lnk_s}'); \
              $sc.TargetPath = '{tgt_s}'; \
              $sc.WorkingDirectory = Split-Path '{tgt_s}'; \
+             $sc.IconLocation = '{tgt_s},0'; \
+             $sc.Description = 'Rusty Steel Audio Mixer'; \
              $sc.Save()"
         );
         let _ = silent_cmd("powershell.exe")
             .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps])
             .status();
     }
+
+    // Register App Paths so launchers (Command Palette, Win+R, Start) find rusty-steel.exe immediately
+    let app_paths = r"HKCU\Software\Microsoft\Windows\CurrentVersion\App Paths\rusty-steel.exe";
+    let tgt_str = target.to_string_lossy().to_string();
+    let dir_str = target
+        .parent()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let _ = silent_cmd("reg.exe")
+        .args(["add", app_paths, "/ve", "/t", "REG_SZ", "/d", &tgt_str, "/f"])
+        .output();
+    let _ = silent_cmd("reg.exe")
+        .args(["add", app_paths, "/v", "Path", "/t", "REG_SZ", "/d", &dir_str, "/f"])
+        .output();
 
     Ok(target)
 }
@@ -192,6 +208,13 @@ Start-Service Audiosrv -ErrorAction SilentlyContinue
         .map_err(|e| format!("Driver uninstall failed: {e}"))?;
 
     let _ = set_autostart_enabled(false);
+    let _ = silent_cmd("reg.exe")
+        .args([
+            "delete",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\App Paths\rusty-steel.exe",
+            "/f",
+        ])
+        .output();
     if let Some(lnk) = start_menu_shortcut_path() {
         let _ = std::fs::remove_file(lnk);
     }
