@@ -200,6 +200,25 @@ pub fn ensure_installed_and_shortcut() -> Result<PathBuf, String> {
         .args(["add", app_paths, "/v", "Path", "/t", "REG_SZ", "/d", &dir_str, "/f"])
         .output();
 
+    // Register in Windows Installed Apps (Apps & Features)
+    let uninst_key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\RustySteel";
+    let display_icon = format!("{tgt_str},0");
+    let uninst_cmd = format!("\"{tgt_str}\" --uninstall");
+    for (name, ty, val) in [
+        ("DisplayName", "REG_SZ", "Rusty Steel"),
+        ("DisplayVersion", "REG_SZ", env!("CARGO_PKG_VERSION")),
+        ("Publisher", "REG_SZ", "Viacheslav Mikhailov"),
+        ("DisplayIcon", "REG_SZ", display_icon.as_str()),
+        ("InstallLocation", "REG_SZ", dir_str.as_str()),
+        ("UninstallString", "REG_SZ", uninst_cmd.as_str()),
+        ("NoModify", "REG_DWORD", "1"),
+        ("NoRepair", "REG_DWORD", "1"),
+    ] {
+        let _ = silent_cmd("reg.exe")
+            .args(["add", uninst_key, "/v", name, "/t", ty, "/d", val, "/f"])
+            .output();
+    }
+
     Ok(target)
 }
 
@@ -282,6 +301,13 @@ Start-Service Audiosrv -ErrorAction SilentlyContinue
         .args([
             "delete",
             r"HKCU\Software\Microsoft\Windows\CurrentVersion\App Paths\rusty-steel.exe",
+            "/f",
+        ])
+        .output();
+    let _ = silent_cmd("reg.exe")
+        .args([
+            "delete",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\RustySteel",
             "/f",
         ])
         .output();
