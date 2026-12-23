@@ -671,11 +671,16 @@ impl MixerUiApp {
                 );
                 ui.add_space(8.0);
                 let installed = setup::is_installed_in_app_dir();
+                let up_to_date = setup::is_installed_binary_current();
                 setup_row(
                     ui,
-                    "Installed to %LOCALAPPDATA%\\Programs\\RustySteel + Start Menu",
+                    if installed && !up_to_date {
+                        "Installed to %LOCALAPPDATA%\\Programs\\RustySteel (outdated binary)"
+                    } else {
+                        "Installed to %LOCALAPPDATA%\\Programs\\RustySteel + Start Menu"
+                    },
                     installed,
-                    installed,
+                    up_to_date,
                 );
 
                 ui.add_space(12.0);
@@ -734,6 +739,32 @@ impl MixerUiApp {
                             }
                             ctx_clone.request_repaint();
                         });
+                    }
+
+                    if installed && !up_to_date {
+                        ui.add_space(8.0);
+                        let upd_btn = egui::Button::new(
+                            egui::RichText::new("Update Installed App")
+                                .strong()
+                                .color(egui::Color32::WHITE),
+                        )
+                        .fill(egui::Color32::from_rgb(52, 140, 220))
+                        .min_size(egui::vec2(180.0, 34.0));
+
+                        if ui.add_enabled(!self.setup_running, upd_btn).clicked() {
+                            self.setup_running = true;
+                            let res_arc = Arc::clone(&self.setup_result);
+                            let ctx_clone = ctx.clone();
+                            let want_autostart = self.autostart;
+                            std::thread::spawn(move || {
+                                let res = setup::ensure_installed_and_shortcut()
+                                    .and_then(|_| setup::set_autostart_enabled(want_autostart));
+                                if let Ok(mut g) = res_arc.lock() {
+                                    *g = Some(res);
+                                }
+                                ctx_clone.request_repaint();
+                            });
+                        }
                     }
 
                     let has_any_driver = self.state.setup_status.has_game_cable

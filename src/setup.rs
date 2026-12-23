@@ -69,6 +69,64 @@ pub fn is_installed_in_app_dir() -> bool {
     installed_exe_path().map(|p| p.exists()).unwrap_or(false)
 }
 
+/// Returns true if the running binary is already the installed binary, or has identical contents.
+pub fn is_installed_binary_current() -> bool {
+    let Ok(cur) = std::env::current_exe() else {
+        return false;
+    };
+    let Some(target) = installed_exe_path() else {
+        return false;
+    };
+    if !target.exists() {
+        return false;
+    }
+    if cur
+        .canonicalize()
+        .ok()
+        .zip(target.canonicalize().ok())
+        .map(|(a, b)| a == b)
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    files_equal(&cur, &target)
+}
+
+fn files_equal(a: &std::path::Path, b: &std::path::Path) -> bool {
+    use std::io::Read;
+    let Ok(ma) = std::fs::metadata(a) else {
+        return false;
+    };
+    let Ok(mb) = std::fs::metadata(b) else {
+        return false;
+    };
+    if ma.len() != mb.len() {
+        return false;
+    }
+    let (Ok(mut fa), Ok(mut fb)) = (std::fs::File::open(a), std::fs::File::open(b)) else {
+        return false;
+    };
+    let mut ba = [0u8; 65536];
+    let mut bb = [0u8; 65536];
+    loop {
+        let Ok(na) = fa.read(&mut ba) else {
+            return false;
+        };
+        let Ok(nb) = fb.read(&mut bb) else {
+            return false;
+        };
+        if na != nb {
+            return false;
+        }
+        if na == 0 {
+            return true;
+        }
+        if ba[..na] != bb[..nb] {
+            return false;
+        }
+    }
+}
+
 fn start_menu_shortcut_path() -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(|d| {
         PathBuf::from(d)
@@ -96,7 +154,19 @@ pub fn ensure_installed_and_shortcut() -> Result<PathBuf, String> {
         .map(|(a, b)| a == b)
         .unwrap_or(false);
     if !same_path {
-        std::fs::copy(&cur, &target).map_err(|e| format!("Copy to {}: {e}", target.display()))?;
+        // Windows allows renaming a running .exe even when it cannot be overwritten in-place.
+        if target.exists() {
+            let old = target.with_extension("exe.old");
+            let _ = std::fs::remove_file(&old);
+            if std::fs::copy(&cur, &target).is_err() {
+                let _ = std::fs::rename(&target, &old);
+                std::fs::copy(&cur, &target)
+                    .map_err(|e| format!("Copy to {}: {e}", target.display()))?;
+            }
+        } else {
+            std::fs::copy(&cur, &target)
+                .map_err(|e| format!("Copy to {}: {e}", target.display()))?;
+        }
     }
 
     if let Some(lnk) = start_menu_shortcut_path() {
