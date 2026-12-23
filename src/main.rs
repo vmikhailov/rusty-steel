@@ -171,7 +171,11 @@ impl eframe::App for MixerUiApp {
                     }
 
                     ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-                        ui.label(egui::RichText::new("v0.1").small().color(TEXT_MUTED));
+                        ui.label(
+                            egui::RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
+                                .small()
+                                .color(TEXT_MUTED),
+                        );
                     });
                 });
             });
