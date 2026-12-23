@@ -19,6 +19,7 @@ pub struct SetupStatus {
     pub has_duplicate_pin: bool,
     pub game_renamed: bool,
     pub chat_renamed: bool,
+    pub has_sonar: bool,
 }
 
 impl SetupStatus {
@@ -35,12 +36,15 @@ impl SetupStatus {
             .iter()
             .any(|e| e.flow == "Render" && e.name.starts_with("CABLE Input (VB-Audio"));
 
+        let has_sonar = endpoints.iter().any(|e| e.is_sonar);
+
         Self {
             has_game_cable: game.is_some(),
             has_chat_cable: chat.is_some(),
             has_duplicate_pin,
             game_renamed: game.map(|e| e.name.starts_with("RSS Game")).unwrap_or(false),
             chat_renamed: chat.map(|e| e.name.starts_with("RSS Chat")).unwrap_or(false),
+            has_sonar,
         }
     }
 
@@ -145,6 +149,13 @@ pub fn run_setup_cli() -> Result<(), String> {
     audio::init_com();
     let endpoints = audio::list_endpoints(true)?;
     let st = SetupStatus::from_endpoints(&endpoints);
+
+    if st.has_sonar {
+        return Err(
+            "SteelSeries Sonar virtual devices detected. Uninstall SteelSeries GG first to avoid audio routing conflicts."
+                .to_string(),
+        );
+    }
 
     if !st.has_game_cable || !st.has_chat_cable {
         install_missing_vbaudio(!st.has_chat_cable, !st.has_game_cable)?;

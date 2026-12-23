@@ -25,10 +25,13 @@ Instead of running Electron, web views, and background telemetry services, **Rus
 
 ## Quick Start
 
-1. Download `rusty-steel.exe` from [Releases](https://github.com/vmikhailov/rusty-steel/releases).
-2. Run `rusty-steel.exe` (statically linked with `+crt-static` — no `.NET`, `WebView2`, or VC++ Redistributable required).
-3. If virtual audio drivers are not installed yet, the **Setup** tab opens automatically. Click **Install & Configure Drivers (Admin)** and accept the UAC prompt.
-4. Route your games/browser to **`RSS Game`** and Discord/Teams/voice apps to **`RSS Chat`**.
+> **Important:** **SteelSeries GG / Sonar is not required** and should be **uninstalled first**. Rusty Steel replaces Sonar completely; keeping both installed causes conflicts over Windows default audio devices and `ChatMix`. Setup automatically detects active Sonar virtual devices and blocks driver installation until GG/Sonar is removed.
+
+1. Uninstall **SteelSeries GG** (recommended) if it is currently installed.
+2. Download `rusty-steel.exe` from [Releases](https://github.com/vmikhailov/rusty-steel/releases).
+3. Run `rusty-steel.exe` (statically linked with `+crt-static` — no `.NET`, `WebView2`, or VC++ Redistributable required).
+4. If virtual audio drivers are not installed yet, the **Setup** tab opens automatically. Click **Install & Configure Drivers (Admin)** and accept the UAC prompt.
+5. Route your games/browser to **`RSS Game`** and Discord/Teams/voice apps to **`RSS Chat`**.
 
 ## Building from Source
 

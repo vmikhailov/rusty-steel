@@ -67,6 +67,7 @@ impl MixerUiApp {
                     has_duplicate_pin: false,
                     game_renamed: false,
                     chat_renamed: false,
+                    has_sonar: false,
                 },
                 chatmix: 0.0,
                 kb_target: "master".into(),
@@ -677,6 +678,14 @@ impl MixerUiApp {
                 );
 
                 ui.add_space(12.0);
+                if self.state.setup_status.has_sonar {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(240, 120, 90),
+                        "SteelSeries Sonar detected! Uninstall SteelSeries GG first — Rusty Steel replaces Sonar completely, and running both causes default-device & ChatMix conflicts.",
+                    );
+                    ui.add_space(8.0);
+                }
+
                 if ui
                     .checkbox(&mut self.autostart, "Start with Windows (HKCU Run)")
                     .changed()
@@ -709,7 +718,8 @@ impl MixerUiApp {
                     .fill(ACCENT_ORANGE)
                     .min_size(egui::vec2(250.0, 34.0));
 
-                    if ui.add_enabled(!self.setup_running, btn).clicked() {
+                    let can_install = !self.setup_running && !self.state.setup_status.has_sonar;
+                    if ui.add_enabled(can_install, btn).clicked() {
                         self.setup_running = true;
                         let res_arc = Arc::clone(&self.setup_result);
                         let ctx_clone = ctx.clone();
