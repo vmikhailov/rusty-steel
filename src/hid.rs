@@ -1,3 +1,4 @@
+use crate::ipc::HidDeviceSnapshot;
 use hidapi::HidApi;
 use std::sync::{
     atomic::{AtomicBool, AtomicU32, Ordering},
@@ -8,6 +9,60 @@ use std::time::Duration;
 
 pub const STEELSERIES_VID: u16 = 0x1038;
 pub const ARCTIS_7_PLUS_PID: u16 = 0x220E;
+
+pub fn list_steelseries_devices() -> Vec<HidDeviceSnapshot> {
+    let Ok(api) = HidApi::new() else {
+        return Vec::new();
+    };
+    let mut out: Vec<HidDeviceSnapshot> = Vec::new();
+    for dev in api.device_list() {
+        if dev.vendor_id() != STEELSERIES_VID {
+            continue;
+        }
+        let pid = dev.product_id();
+        let prod = dev
+            .product_string()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("SteelSeries Device ({pid:04X})"));
+
+        if let Some(existing) = out.iter_mut().find(|d| d.pid == pid) {
+            if existing.name.starts_with("SteelSeries Device") && !prod.starts_with("SteelSeries Device") {
+                existing.name = prod;
+            }
+            continue;
+        }
+
+        let lower = prod.to_lowercase();
+        let kind = if pid == ARCTIS_7_PLUS_PID
+            || lower.contains("arctis")
+            || lower.contains("nova")
+            || lower.contains("headset")
+        {
+            "headset"
+        } else if lower.contains("aerox")
+            || lower.contains("rival")
+            || lower.contains("prime")
+            || lower.contains("sensei")
+            || lower.contains("mouse")
+        {
+            "mouse"
+        } else {
+            "device"
+        };
+
+        out.push(HidDeviceSnapshot {
+            vid: STEELSERIES_VID,
+            pid,
+            name: prod,
+            kind: kind.to_string(),
+            supports_battery: pid == ARCTIS_7_PLUS_PID,
+        });
+    }
+    out.sort_by_key(|d| (if d.kind == "headset" { 0 } else if d.kind == "mouse" { 1 } else { 2 }, d.pid));
+    out
+}
 
 pub fn probe_devices() {
     let Ok(api) = HidApi::new() else {

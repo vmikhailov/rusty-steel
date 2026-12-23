@@ -2,8 +2,8 @@ use crate::audio::{self, EndpointInfo, SonarPin};
 use crate::bridge::{ChannelBridge, RouteConfig};
 use crate::config::{self, AppConfig, ChannelConfig};
 use crate::eq::EqPreset;
-use crate::hid::HidPoller;
-use crate::ipc::{ChannelSnapshot, DaemonReply, DaemonState, UiCommand};
+use crate::hid::{self, HidPoller};
+use crate::ipc::{ChannelSnapshot, DaemonReply, DaemonState, HidDeviceSnapshot, UiCommand};
 use crate::setup::SetupStatus;
 use crate::single_instance::SingleInstanceGuard;
 use std::io::{BufRead, BufReader, Write};
@@ -87,7 +87,9 @@ struct DaemonCore {
     arctis_sidetone: f32,
     aerox_dpi: u32,
     aerox_polling_hz: u32,
+    hid_devices: Vec<HidDeviceSnapshot>,
     hid_poller: HidPoller,
+    hid_scan_ticks: u32,
     rdp_standby: bool,
 }
 
@@ -279,7 +281,9 @@ impl DaemonCore {
             arctis_sidetone: 0.35,
             aerox_dpi: 1600,
             aerox_polling_hz: 1000,
+            hid_devices: hid::list_steelseries_devices(),
             hid_poller: HidPoller::start(),
+            hid_scan_ticks: 0,
             rdp_standby: rdp,
         };
         if rdp {
@@ -421,6 +425,11 @@ impl DaemonCore {
             self.sync_telemetry();
         }
 
+        self.hid_scan_ticks = self.hid_scan_ticks.wrapping_add(1);
+        if self.hid_scan_ticks % 25 == 0 {
+            self.hid_devices = hid::list_steelseries_devices();
+        }
+
         if let Some(mix) = self.hid_poller.take_chatmix() {
             if (mix - self.chatmix).abs() > 0.005 {
                 self.chatmix = mix;
@@ -467,6 +476,7 @@ impl DaemonCore {
         DaemonState {
             channels,
             endpoints: self.endpoints.clone(),
+            hid_devices: self.hid_devices.clone(),
             setup_status: self.setup_status.clone(),
             chatmix: self.chatmix,
             kb_target: self.kb_target.clone(),

@@ -12,7 +12,7 @@ mod single_instance;
 
 use audio::EndpointInfo;
 use eframe::egui;
-use ipc::{DaemonReply, DaemonState, UiCommand};
+use ipc::{DaemonReply, DaemonState, HidDeviceSnapshot, UiCommand};
 use setup::SetupStatus;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -61,6 +61,7 @@ impl MixerUiApp {
             _ => DaemonState {
                 channels: Vec::new(),
                 endpoints: Vec::new(),
+                hid_devices: Vec::new(),
                 setup_status: SetupStatus {
                     has_game_cable: false,
                     has_chat_cable: false,
@@ -764,89 +765,77 @@ impl MixerUiApp {
             });
     }
 
-    fn draw_devices_view(&mut self, ui: &mut egui::Ui) {
-        let mut pref_changed = false;
-        let gap = 12.0;
+    fn draw_hid_device_card(&mut self, ui: &mut egui::Ui, dev: &HidDeviceSnapshot, pref_changed: &mut bool) {
+        egui::Frame::NONE
+            .fill(SURFACE_CARD)
+            .stroke(egui::Stroke::new(1.0, BORDER_SUBTLE))
+            .corner_radius(8.0)
+            .inner_margin(14.0)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
+                ui.set_min_width(ui.available_width());
+                ui.set_min_height(132.0);
 
-        ui.scope(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
-
-            ui.columns(2, |cols| {
-                egui::Frame::NONE
-                    .fill(SURFACE_CARD)
-                    .stroke(egui::Stroke::new(1.0, BORDER_SUBTLE))
-                    .corner_radius(8.0)
-                    .inner_margin(14.0)
-                    .show(&mut cols[0], |ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
-                        ui.set_min_height(132.0);
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new("Arctis 7+ Wireless")
-                                    .size(15.0)
-                                    .strong()
-                                    .color(TEXT_PRIMARY),
-                            );
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                badge(ui, "HID 1038:220E", ACCENT_ORANGE);
-                            });
-                        });
-                        ui.label(
-                            egui::RichText::new("Headset • ChatMix Wheel • USB Dongle")
-                                .small()
-                                .color(TEXT_MUTED),
-                        );
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("Mic Sidetone:").color(TEXT_PRIMARY))
-                                .on_hover_text("Hear your own microphone in the headset (preview — HID write not wired yet)");
-                            if ui
-                                .add(
-                                    egui::Slider::new(&mut self.state.arctis_sidetone, 0.0..=1.0)
-                                        .show_value(false),
-                                )
-                                .changed()
-                            {
-                                pref_changed = true;
-                            }
-                            ui.label(format!(
-                                "{}%",
-                                (self.state.arctis_sidetone * 100.0).round() as u32
-                            ));
-                        });
-                        ui.label(
-                            egui::RichText::new("Hear your own mic in headset (UI preview)")
-                                .small()
-                                .color(TEXT_MUTED),
-                        );
-                        let bat_txt = match self.state.battery_pct {
-                            Some(b) => format!("Battery: {b}% • ChatMix live"),
-                            None => "Headset asleep / disconnected".to_string(),
-                        };
-                        ui.label(egui::RichText::new(bat_txt).small().color(TEXT_MUTED));
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(&dev.name)
+                            .size(15.0)
+                            .strong()
+                            .color(TEXT_PRIMARY),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        badge(ui, &format!("HID {:04X}:{:04X}", dev.vid, dev.pid), ACCENT_ORANGE);
                     });
+                });
 
-                egui::Frame::NONE
-                    .fill(SURFACE_CARD)
-                    .stroke(egui::Stroke::new(1.0, BORDER_SUBTLE))
-                    .corner_radius(8.0)
-                    .inner_margin(14.0)
-                    .show(&mut cols[1], |ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
-                        ui.set_min_height(132.0);
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new("Aerox 5 Wireless")
-                                    .size(15.0)
-                                    .strong()
-                                    .color(TEXT_PRIMARY),
-                            );
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                badge(ui, "HID 1038:1852", ACCENT_ORANGE);
+                match dev.kind.as_str() {
+                    "headset" => {
+                        let sub = if dev.supports_battery {
+                            "Headset • ChatMix Wheel • USB Dongle"
+                        } else {
+                            "SteelSeries Headset • USB HID"
+                        };
+                        ui.label(egui::RichText::new(sub).small().color(TEXT_MUTED));
+                        ui.add_space(6.0);
+                        if dev.supports_battery {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new("Mic Sidetone:").color(TEXT_PRIMARY))
+                                    .on_hover_text("Hear your own microphone in the headset (preview — HID write not wired yet)");
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut self.state.arctis_sidetone, 0.0..=1.0)
+                                            .show_value(false),
+                                    )
+                                    .changed()
+                                {
+                                    *pref_changed = true;
+                                }
+                                ui.label(format!(
+                                    "{}%",
+                                    (self.state.arctis_sidetone * 100.0).round() as u32
+                                ));
                             });
-                        });
+                            ui.label(
+                                egui::RichText::new("Hear your own mic in headset (UI preview)")
+                                    .small()
+                                    .color(TEXT_MUTED),
+                            );
+                            let bat_txt = match self.state.battery_pct {
+                                Some(b) => format!("Battery: {b}% • ChatMix live"),
+                                None => "Headset asleep / disconnected".to_string(),
+                            };
+                            ui.label(egui::RichText::new(bat_txt).small().color(TEXT_MUTED));
+                        } else {
+                            ui.label(
+                                egui::RichText::new("Connected (battery/ChatMix telemetry not mapped for this PID)")
+                                    .small()
+                                    .color(TEXT_MUTED),
+                            );
+                        }
+                    }
+                    "mouse" => {
                         ui.label(
-                            egui::RichText::new("Mouse • 9 Buttons • Onboard Profile")
+                            egui::RichText::new("Mouse • Onboard Profile • USB HID")
                                 .small()
                                 .color(TEXT_MUTED),
                         );
@@ -859,7 +848,7 @@ impl MixerUiApp {
                                     .clicked()
                                 {
                                     self.state.aerox_dpi = dpi;
-                                    pref_changed = true;
+                                    *pref_changed = true;
                                 }
                             }
                         });
@@ -874,12 +863,68 @@ impl MixerUiApp {
                                     .clicked()
                                 {
                                     self.state.aerox_polling_hz = hz;
-                                    pref_changed = true;
+                                    *pref_changed = true;
                                 }
                             }
                         });
-                    });
+                    }
+                    _ => {
+                        ui.label(
+                            egui::RichText::new("SteelSeries USB HID Device")
+                                .small()
+                                .color(TEXT_MUTED),
+                        );
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new("Connected").small().color(TEXT_MUTED));
+                    }
+                }
             });
+    }
+
+    fn draw_devices_view(&mut self, ui: &mut egui::Ui) {
+        let mut pref_changed = false;
+        let gap = 12.0;
+        let devices = self.state.hid_devices.clone();
+
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
+
+            if devices.is_empty() {
+                egui::Frame::NONE
+                    .fill(SURFACE_CARD)
+                    .stroke(egui::Stroke::new(1.0, BORDER_SUBTLE))
+                    .corner_radius(8.0)
+                    .inner_margin(14.0)
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
+                        ui.set_min_width(ui.available_width());
+                        ui.set_min_height(88.0);
+                        ui.label(
+                            egui::RichText::new("No SteelSeries HID devices detected")
+                                .size(15.0)
+                                .strong()
+                                .color(TEXT_PRIMARY),
+                        );
+                        ui.label(
+                            egui::RichText::new(
+                                "Connect a SteelSeries headset or mouse (USB VID 1038) for battery & ChatMix telemetry. The audio mixer works with any audio device.",
+                            )
+                            .small()
+                            .color(TEXT_MUTED),
+                        );
+                    });
+            } else {
+                for pair in devices.chunks(2) {
+                    if pair.len() == 1 {
+                        self.draw_hid_device_card(ui, &pair[0], &mut pref_changed);
+                    } else {
+                        ui.columns(2, |cols| {
+                            self.draw_hid_device_card(&mut cols[0], &pair[0], &mut pref_changed);
+                            self.draw_hid_device_card(&mut cols[1], &pair[1], &mut pref_changed);
+                        });
+                    }
+                }
+            }
 
             if pref_changed {
                 self.send(UiCommand::SetDevicePref {

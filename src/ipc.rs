@@ -22,9 +22,19 @@ pub struct ChannelSnapshot {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HidDeviceSnapshot {
+    pub vid: u16,
+    pub pid: u16,
+    pub name: String,
+    pub kind: String,
+    pub supports_battery: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DaemonState {
     pub channels: Vec<ChannelSnapshot>,
     pub endpoints: Vec<EndpointInfo>,
+    pub hid_devices: Vec<HidDeviceSnapshot>,
     pub setup_status: SetupStatus,
     pub chatmix: f32,
     pub kb_target: String,
