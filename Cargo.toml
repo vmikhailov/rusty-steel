@@ -1,6 +1,6 @@
 [package]
 name = "rusty-steel"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Lightweight Rust audio mixer and headset companion replacing SteelSeries GG / Sonar on Windows"
 license = "MIT"
