@@ -16,6 +16,9 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
     COINIT_MULTITHREADED,
 };
+use windows::Win32::System::Threading::{
+    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+};
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct RouteConfig {
@@ -208,8 +211,8 @@ unsafe fn pump_stream(
         AUDCLNT_STREAMFLAGS_LOOPBACK
     };
 
-    // 30 ms shared buffer
-    let buf_100ns = 300_000i64;
+    // 50 ms shared buffer for resilience under high CPU load
+    let buf_100ns = 500_000i64;
     let init_src = unsafe {
         src_client.Initialize(
             AUDCLNT_SHAREMODE_SHARED,
@@ -248,6 +251,7 @@ unsafe fn pump_stream(
 
     unsafe { src_client.Start() }.map_err(|e| format!("Start(src): {e}"))?;
     unsafe { tgt_client.Start() }.map_err(|e| format!("Start(tgt): {e}"))?;
+    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
 
     set_status(
         status,
@@ -261,7 +265,7 @@ unsafe fn pump_stream(
     let mut eq = EqChain::new(EqPreset::from_u8(preset_id.load(Ordering::Relaxed)), out_hz);
 
     while !stop_flag.load(Ordering::Relaxed) {
-        if let Ok(cur) = config.lock() {
+        if let Ok(cur) = config.try_lock() {
             if *cur != *active_cfg {
                 break;
             }
@@ -350,8 +354,8 @@ unsafe fn pump_stream(
             }
         }
 
-        // Prevent unbounded latency buildup (>60 ms)
-        let max_samples = ((out_hz as usize) * out_ch * 60) / 1000;
+        // Prevent unbounded latency buildup (>100 ms)
+        let max_samples = ((out_hz as usize) * out_ch * 100) / 1000;
         if ring.len() > max_samples {
             let drop_count = ring.len() - max_samples / 2;
             ring.drain(..drop_count);
@@ -390,7 +394,7 @@ unsafe fn pump_stream(
             }
         }
 
-        thread::sleep(Duration::from_millis(5));
+        thread::sleep(Duration::from_millis(2));
     }
 
     let _ = unsafe { src_client.Stop() };
