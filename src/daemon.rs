@@ -3,7 +3,7 @@ use crate::bridge::{ChannelBridge, RouteConfig};
 use crate::config::{self, AppConfig, ChannelConfig};
 use crate::eq::EqPreset;
 use crate::hid::{self, HidPoller};
-use crate::ipc::{ChannelSnapshot, DaemonReply, DaemonState, HidDeviceSnapshot, UiCommand};
+use crate::ipc::{ChannelEffects, ChannelSnapshot, DaemonReply, DaemonState, HidDeviceSnapshot, UiCommand};
 use crate::setup::SetupStatus;
 use crate::single_instance::SingleInstanceGuard;
 use std::io::{BufRead, BufReader, Write};
@@ -38,6 +38,7 @@ struct DaemonChannel {
     source_endpoint_id: Option<String>,
     target_endpoint_id: Option<String>,
     eq_preset: String,
+    effects: ChannelEffects,
     volume: f32,
     muted: bool,
     peak: f32,
@@ -64,6 +65,7 @@ impl DaemonChannel {
             source_endpoint_id: self.source_endpoint_id.clone(),
             target_endpoint_id: self.target_endpoint_id.clone(),
             eq_preset: self.eq_preset.clone(),
+            effects: self.effects.clone(),
             volume: self.volume,
             muted: self.muted,
             peak: self.peak,
@@ -170,6 +172,7 @@ impl DaemonCore {
             source_endpoint_id: None,
             target_endpoint_id: None,
             eq_preset: "Global".into(),
+            effects: ChannelEffects::default(),
             volume: 1.0,
             muted: false,
             peak: 0.0,
@@ -189,6 +192,7 @@ impl DaemonCore {
             source_endpoint_id: game_source,
             target_endpoint_id: spdif_id,
             eq_preset: "Music: Deep".into(),
+            effects: ChannelEffects::default(),
             volume: 1.0,
             muted: false,
             peak: 0.0,
@@ -199,6 +203,7 @@ impl DaemonCore {
             game_ch.volume = c.volume.clamp(0.0, 1.0);
             game_ch.muted = c.muted;
             game_ch.eq_preset = c.eq_preset.clone();
+            game_ch.effects = c.effects.clone();
             if let Some(ref tgt) = c.target_endpoint_id {
                 game_ch.target_endpoint_id = Some(tgt.clone());
                 if has_ep(tgt) {
@@ -209,6 +214,7 @@ impl DaemonCore {
         }
         let game_bridge = ChannelBridge::new(game_ch.route_config());
         game_bridge.set_preset(EqPreset::from_name(&game_ch.eq_preset));
+        game_bridge.set_effects(game_ch.effects.clone());
         game_ch.bridge = Some(game_bridge);
 
         let mut chat_ch = DaemonChannel {
@@ -220,6 +226,7 @@ impl DaemonCore {
             source_endpoint_id: chat_source,
             target_endpoint_id: arctis_id,
             eq_preset: "Clarity".into(),
+            effects: ChannelEffects::default(),
             volume: 1.0,
             muted: false,
             peak: 0.0,
@@ -230,6 +237,7 @@ impl DaemonCore {
             chat_ch.volume = c.volume.clamp(0.0, 1.0);
             chat_ch.muted = c.muted;
             chat_ch.eq_preset = c.eq_preset.clone();
+            chat_ch.effects = c.effects.clone();
             if let Some(ref tgt) = c.target_endpoint_id {
                 chat_ch.target_endpoint_id = Some(tgt.clone());
                 if has_ep(tgt) {
@@ -240,6 +248,7 @@ impl DaemonCore {
         }
         let chat_bridge = ChannelBridge::new(chat_ch.route_config());
         chat_bridge.set_preset(EqPreset::from_name(&chat_ch.eq_preset));
+        chat_bridge.set_effects(chat_ch.effects.clone());
         chat_ch.bridge = Some(chat_bridge);
 
         let mut mic_ch = DaemonChannel {
@@ -251,6 +260,7 @@ impl DaemonCore {
             source_endpoint_id: find_ep("Microphone (2- Arctis 7+)", "Capture"),
             target_endpoint_id: find_pin(SonarPin::MicRender),
             eq_preset: "Flat".into(),
+            effects: ChannelEffects::default(),
             volume: 0.75,
             muted: false,
             peak: 0.0,
@@ -261,12 +271,14 @@ impl DaemonCore {
             mic_ch.volume = c.volume.clamp(0.0, 1.0);
             mic_ch.muted = c.muted;
             mic_ch.eq_preset = c.eq_preset.clone();
+            mic_ch.effects = c.effects.clone();
             if let Some(ref src) = c.source_endpoint_id {
                 mic_ch.source_endpoint_id = Some(src.clone());
             }
         }
         let mic_bridge = ChannelBridge::new(mic_ch.route_config());
         mic_bridge.set_preset(EqPreset::from_name(&mic_ch.eq_preset));
+        mic_bridge.set_effects(mic_ch.effects.clone());
         mic_ch.bridge = Some(mic_bridge);
 
         let rdp = is_rdp_session();
@@ -372,6 +384,7 @@ impl DaemonCore {
                     volume: ch.volume,
                     muted: ch.muted,
                     eq_preset: ch.eq_preset.clone(),
+                    effects: ch.effects.clone(),
                     target_endpoint_id: ch.target_endpoint_id.clone(),
                     source_endpoint_id: ch.source_endpoint_id.clone(),
                 },
@@ -539,6 +552,15 @@ impl DaemonCore {
                     ch.eq_preset = preset.clone();
                     if let Some(b) = &ch.bridge {
                         b.set_preset(EqPreset::from_name(&preset));
+                    }
+                }
+                self.save_state();
+            }
+            UiCommand::SetEffects { id, effects } => {
+                if let Some(ch) = self.channels.iter_mut().find(|c| c.id == id) {
+                    ch.effects = effects.clone();
+                    if let Some(b) = &ch.bridge {
+                        b.set_effects(effects);
                     }
                 }
                 self.save_state();

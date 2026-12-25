@@ -9,8 +9,9 @@ Instead of running Electron, web views, and background telemetry services, **Rus
 - **4-Channel Virtual Mixer (`Master`, `Game`, `Chat`, `Mic`)**
   - Routes `RSS Game` (`VB-Audio Hi-Fi Cable`) and `RSS Chat` (`VB-Audio Virtual Cable`) to independent physical output devices (e.g. speakers for Game, headset for Chat) via WASAPI loopback + real-time resampling.
   - Real-time peak meters, per-channel mute, and Master gain control.
-- **Built-in Biquad EQ Presets**
-  - `Flat`, `Music: Deep`, `Clarity`, `FPS Footsteps`, and `Broadcast Mic`.
+- **Built-in Biquad EQ Presets & Real-Time Effects**
+  - EQ presets: `Flat`, `Music: Deep`, `Clarity`, `FPS Footsteps`, and `Broadcast Mic`.
+  - Dedicated **Effects** tab per channel (`Game` / `Chat` / `Mic`): Compressor, Brickwall Limiter, Noise Gate, Low-Cut (85 Hz), Bass Boost, Stereo Width, Headphone Crossfeed, Reverb, Echo, Robot Voice, Pitch Shift, and Walkie-Talkie/Radio.
 - **SteelSeries Arctis 7+ Wireless Integration (No GG Required)**
   - Reads live battery percentage and hardware **ChatMix** wheel directly over USB HID (`1038:220E`).
 - **Keyboard Volume Key Routing**

@@ -1,7 +1,9 @@
+use crate::dsp::EffectsChain;
 use crate::eq::{EqChain, EqPreset};
+use crate::ipc::ChannelEffects;
 use std::collections::VecDeque;
 use std::sync::{
-    atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering},
+    atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering},
     Arc, Mutex,
 };
 use std::thread::{self, JoinHandle};
@@ -32,6 +34,8 @@ pub struct ChannelBridge {
     config: Arc<Mutex<RouteConfig>>,
     gain_bits: Arc<AtomicU32>,
     preset_id: Arc<AtomicU8>,
+    effects: Arc<Mutex<ChannelEffects>>,
+    effects_gen: Arc<AtomicU64>,
     stop_flag: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
     status: Arc<Mutex<String>>,
@@ -42,12 +46,16 @@ impl ChannelBridge {
         let config = Arc::new(Mutex::new(initial));
         let gain_bits = Arc::new(AtomicU32::new(1.0f32.to_bits()));
         let preset_id = Arc::new(AtomicU8::new(EqPreset::Flat as u8));
+        let effects = Arc::new(Mutex::new(ChannelEffects::default()));
+        let effects_gen = Arc::new(AtomicU64::new(0));
         let stop_flag = Arc::new(AtomicBool::new(false));
         let status = Arc::new(Mutex::new("Idle".to_string()));
 
         let cfg_clone = Arc::clone(&config);
         let gain_clone = Arc::clone(&gain_bits);
         let preset_clone = Arc::clone(&preset_id);
+        let fx_clone = Arc::clone(&effects);
+        let fx_gen_clone = Arc::clone(&effects_gen);
         let stop_clone = Arc::clone(&stop_flag);
         let status_clone = Arc::clone(&status);
 
@@ -55,7 +63,15 @@ impl ChannelBridge {
             unsafe {
                 let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             }
-            run_bridge_loop(cfg_clone, gain_clone, preset_clone, stop_clone, status_clone);
+            run_bridge_loop(
+                cfg_clone,
+                gain_clone,
+                preset_clone,
+                fx_clone,
+                fx_gen_clone,
+                stop_clone,
+                status_clone,
+            );
             unsafe {
                 CoUninitialize();
             }
@@ -65,6 +81,8 @@ impl ChannelBridge {
             config,
             gain_bits,
             preset_id,
+            effects,
+            effects_gen,
             stop_flag,
             handle: Some(handle),
             status,
@@ -84,6 +102,13 @@ impl ChannelBridge {
 
     pub fn set_preset(&self, preset: EqPreset) {
         self.preset_id.store(preset as u8, Ordering::Relaxed);
+    }
+
+    pub fn set_effects(&self, next: ChannelEffects) {
+        if let Ok(mut guard) = self.effects.lock() {
+            *guard = next;
+            self.effects_gen.fetch_add(1, Ordering::Release);
+        }
     }
 
     pub fn status(&self) -> String {
@@ -113,6 +138,8 @@ fn run_bridge_loop(
     config: Arc<Mutex<RouteConfig>>,
     gain_bits: Arc<AtomicU32>,
     preset_id: Arc<AtomicU8>,
+    effects: Arc<Mutex<ChannelEffects>>,
+    effects_gen: Arc<AtomicU64>,
     stop_flag: Arc<AtomicBool>,
     status: Arc<Mutex<String>>,
 ) {
@@ -151,6 +178,8 @@ fn run_bridge_loop(
                 &config,
                 &gain_bits,
                 &preset_id,
+                &effects,
+                &effects_gen,
                 &stop_flag,
                 &status,
             )
@@ -171,6 +200,8 @@ unsafe fn pump_stream(
     config: &Arc<Mutex<RouteConfig>>,
     gain_bits: &Arc<AtomicU32>,
     preset_id: &Arc<AtomicU8>,
+    effects: &Arc<Mutex<ChannelEffects>>,
+    effects_gen: &Arc<AtomicU64>,
     stop_flag: &Arc<AtomicBool>,
     status: &Arc<Mutex<String>>,
 ) -> Result<(), String> {
@@ -263,6 +294,8 @@ unsafe fn pump_stream(
     let ratio = in_hz as f64 / out_hz as f64;
     let mut scratch_stereo: Vec<[f32; 2]> = Vec::with_capacity(2048);
     let mut eq = EqChain::new(EqPreset::from_u8(preset_id.load(Ordering::Relaxed)), out_hz);
+    let mut fx = EffectsChain::new(out_hz);
+    let mut seen_fx_gen = u64::MAX;
 
     while !stop_flag.load(Ordering::Relaxed) {
         if let Ok(cur) = config.try_lock() {
@@ -273,6 +306,13 @@ unsafe fn pump_stream(
 
         let gain = f32::from_bits(gain_bits.load(Ordering::Relaxed));
         eq.set_preset(EqPreset::from_u8(preset_id.load(Ordering::Relaxed)));
+        let cur_fx_gen = effects_gen.load(Ordering::Acquire);
+        if cur_fx_gen != seen_fx_gen {
+            if let Ok(g) = effects.try_lock() {
+                fx.update_config(g.clone());
+                seen_fx_gen = cur_fx_gen;
+            }
+        }
 
         // 1. Drain all available captured packets
         loop {
@@ -334,7 +374,8 @@ unsafe fn pump_stream(
                 if in_hz == out_hz {
                     for [l, r] in &scratch_stereo {
                         let (el, er) = eq.process(*l * gain, *r * gain);
-                        push_out_frame(&mut ring, el, er, out_ch);
+                        let (fl, fr) = fx.process(el, er);
+                        push_out_frame(&mut ring, fl, fr, out_ch);
                     }
                 } else {
                     while (resample_pos as usize) < scratch_stereo.len() {
@@ -346,7 +387,8 @@ unsafe fn pump_stream(
                         let l = (s0[0] + (s1[0] - s0[0]) * frac) * gain;
                         let r = (s0[1] + (s1[1] - s0[1]) * frac) * gain;
                         let (el, er) = eq.process(l, r);
-                        push_out_frame(&mut ring, el, er, out_ch);
+                        let (fl, fr) = fx.process(el, er);
+                        push_out_frame(&mut ring, fl, fr, out_ch);
                         resample_pos += ratio;
                     }
                     resample_pos -= scratch_stereo.len() as f64;

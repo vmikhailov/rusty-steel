@@ -5,6 +5,59 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChannelEffects {
+    pub compressor: bool,
+    pub limiter: bool,
+    pub noise_gate: bool,
+    pub low_cut: bool,
+    pub bass_boost: f32,
+    pub stereo_width: f32,
+    pub crossfeed: bool,
+    pub reverb: f32,
+    pub echo: f32,
+    pub robot: f32,
+    pub radio: bool,
+    pub pitch: f32,
+}
+
+impl Default for ChannelEffects {
+    fn default() -> Self {
+        Self {
+            compressor: false,
+            limiter: false,
+            noise_gate: false,
+            low_cut: false,
+            bass_boost: 0.0,
+            stereo_width: 1.0,
+            crossfeed: false,
+            reverb: 0.0,
+            echo: 0.0,
+            robot: 0.0,
+            radio: false,
+            pitch: 0.0,
+        }
+    }
+}
+
+impl ChannelEffects {
+    pub fn any_active(&self) -> bool {
+        self.compressor
+            || self.limiter
+            || self.noise_gate
+            || self.low_cut
+            || self.bass_boost > 0.01
+            || (self.stereo_width - 1.0).abs() > 0.01
+            || self.crossfeed
+            || self.reverb > 0.01
+            || self.echo > 0.01
+            || self.robot > 0.01
+            || self.radio
+            || self.pitch.abs() > 0.02
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChannelSnapshot {
     pub id: String,
@@ -15,6 +68,8 @@ pub struct ChannelSnapshot {
     pub source_endpoint_id: Option<String>,
     pub target_endpoint_id: Option<String>,
     pub eq_preset: String,
+    #[serde(default)]
+    pub effects: ChannelEffects,
     pub volume: f32,
     pub muted: bool,
     pub peak: f32,
@@ -51,6 +106,7 @@ pub enum UiCommand {
     SetMute { id: String, muted: bool },
     SetEnabled { id: String, enabled: bool },
     SetPreset { id: String, preset: String },
+    SetEffects { id: String, effects: ChannelEffects },
     SetRoute { id: String, source_id: Option<String>, target_id: Option<String> },
     SetChatMix { chatmix: f32 },
     SetKbTarget { target: String },

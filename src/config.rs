@@ -1,3 +1,4 @@
+use crate::ipc::ChannelEffects;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -9,6 +10,8 @@ pub struct ChannelConfig {
     pub volume: f32,
     pub muted: bool,
     pub eq_preset: String,
+    #[serde(default)]
+    pub effects: ChannelEffects,
     pub target_endpoint_id: Option<String>,
     pub source_endpoint_id: Option<String>,
 }

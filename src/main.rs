@@ -4,6 +4,7 @@ mod audio;
 mod bridge;
 mod config;
 mod daemon;
+mod dsp;
 mod eq;
 mod hid;
 mod ipc;
@@ -12,7 +13,7 @@ mod single_instance;
 
 use audio::EndpointInfo;
 use eframe::egui;
-use ipc::{DaemonReply, DaemonState, HidDeviceSnapshot, UiCommand};
+use ipc::{ChannelEffects, DaemonReply, DaemonState, HidDeviceSnapshot, UiCommand};
 use setup::SetupStatus;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -31,6 +32,7 @@ const ACCENT_ORANGE: egui::Color32 = egui::Color32::from_rgb(255, 115, 36);
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ActiveTab {
     Mixer,
+    Effects,
     Devices,
     Setup,
 }
@@ -38,6 +40,7 @@ enum ActiveTab {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NavIcon {
     Mixer,
+    Effects,
     Devices,
     Setup,
 }
@@ -45,6 +48,7 @@ enum NavIcon {
 struct MixerUiApp {
     ipc_port: u16,
     active_tab: ActiveTab,
+    fx_channel: String,
     state: DaemonState,
     setup_running: bool,
     setup_result: Arc<Mutex<Option<Result<(), String>>>>,
@@ -93,6 +97,7 @@ impl MixerUiApp {
         Self {
             ipc_port,
             active_tab: initial_tab,
+            fx_channel: "game".into(),
             state,
             setup_running: false,
             setup_result: Arc::new(Mutex::new(None)),
@@ -154,6 +159,15 @@ impl eframe::App for MixerUiApp {
                     ui.add_space(6.0);
                     if sidebar_nav_button(
                         ui,
+                        "Effects",
+                        NavIcon::Effects,
+                        self.active_tab == ActiveTab::Effects,
+                    ) {
+                        self.active_tab = ActiveTab::Effects;
+                    }
+                    ui.add_space(6.0);
+                    if sidebar_nav_button(
+                        ui,
                         "Devices",
                         NavIcon::Devices,
                         self.active_tab == ActiveTab::Devices,
@@ -191,6 +205,7 @@ impl eframe::App for MixerUiApp {
                 ui.horizontal(|ui| {
                     let page_title = match self.active_tab {
                         ActiveTab::Mixer => "MIXER",
+                        ActiveTab::Effects => "EFFECTS",
                         ActiveTab::Devices => "DEVICES",
                         ActiveTab::Setup => "SETUP",
                     };
@@ -296,6 +311,10 @@ impl eframe::App for MixerUiApp {
                     }
                 }
 
+                if self.active_tab == ActiveTab::Effects {
+                    self.draw_effects_view(ui);
+                    return;
+                }
                 if self.active_tab == ActiveTab::Devices {
                     self.draw_devices_view(ui);
                     return;
@@ -350,6 +369,9 @@ impl eframe::App for MixerUiApp {
                                             .strong()
                                             .color(TEXT_PRIMARY),
                                     );
+                                    if !ch.is_master && ch.effects.any_active() {
+                                        badge(ui, "FX", ACCENT_ORANGE);
+                                    }
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
@@ -1007,6 +1029,237 @@ impl MixerUiApp {
                 });
         });
     }
+
+    fn draw_effects_view(&mut self, ui: &mut egui::Ui) {
+        let gap = 12.0;
+        let mut changed_fx: Option<(String, ChannelEffects)> = None;
+
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
+
+            // Channel selector bar
+            egui::Frame::NONE
+                .fill(SURFACE_CARD)
+                .stroke(egui::Stroke::new(1.0, BORDER_SUBTLE))
+                .corner_radius(8.0)
+                .inner_margin(egui::Margin::symmetric(14, 10))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("CHANNEL:").small().color(TEXT_MUTED));
+                        for (id, label) in [("game", "GAME"), ("chat", "CHAT"), ("mic", "MIC")] {
+                            let active = self.fx_channel == id;
+                            let has_fx = self
+                                .state
+                                .channels
+                                .iter()
+                                .find(|c| c.id == id)
+                                .map(|c| c.effects.any_active())
+                                .unwrap_or(false);
+                            let txt = if has_fx {
+                                format!("{label} • FX")
+                            } else {
+                                label.to_string()
+                            };
+                            if ui.selectable_label(active, txt).clicked() {
+                                self.fx_channel = id.to_string();
+                            }
+                        }
+
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Reset Channel FX").clicked() {
+                                if let Some(ch) = self
+                                    .state
+                                    .channels
+                                    .iter_mut()
+                                    .find(|c| c.id == self.fx_channel)
+                                {
+                                    ch.effects = ChannelEffects::default();
+                                    changed_fx = Some((ch.id.clone(), ch.effects.clone()));
+                                }
+                            }
+                        });
+                    });
+                });
+
+            let Some(ch) = self
+                .state
+                .channels
+                .iter_mut()
+                .find(|c| c.id == self.fx_channel)
+            else {
+                return;
+            };
+            let fx = &mut ch.effects;
+            let mut dirty = false;
+            let card_h = (ui.available_height() - 28.0).max(260.0);
+
+            ui.columns(2, |cols| {
+                // Left column: Tone & Dynamics
+                egui::Frame::NONE
+                    .fill(SURFACE_CARD)
+                    .stroke(egui::Stroke::new(1.0, BORDER_SUBTLE))
+                    .corner_radius(8.0)
+                    .inner_margin(14.0)
+                    .show(&mut cols[0], |ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                        ui.set_min_height(card_h);
+                        ui.label(
+                            egui::RichText::new("TONE & DYNAMICS")
+                                .small()
+                                .strong()
+                                .color(TEXT_MUTED),
+                        );
+
+                        dirty |= ui
+                            .checkbox(&mut fx.compressor, "Smart Volume / Compressor (4:1)")
+                            .changed();
+                        dirty |= ui
+                            .checkbox(&mut fx.limiter, "Brickwall Limiter (-0.5 dB ceiling)")
+                            .changed();
+                        dirty |= ui
+                            .checkbox(&mut fx.noise_gate, "Noise Gate (-45 dB threshold)")
+                            .changed();
+                        dirty |= ui
+                            .checkbox(&mut fx.low_cut, "Low-Cut Filter (85 Hz HPF)")
+                            .changed();
+                        dirty |= ui
+                            .checkbox(&mut fx.crossfeed, "Headphone Binaural Crossfeed")
+                            .changed();
+
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Bass Boost:").color(TEXT_PRIMARY));
+                            dirty |= ui
+                                .add(egui::Slider::new(&mut fx.bass_boost, 0.0..=1.0).show_value(false))
+                                .changed();
+                            ui.label(format!("+{} dB", (fx.bass_boost * 9.0).round() as u32));
+                        });
+
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Stereo Width:").color(TEXT_PRIMARY));
+                            dirty |= ui
+                                .add(egui::Slider::new(&mut fx.stereo_width, 0.0..=2.0).show_value(false))
+                                .changed();
+                            ui.label(format!("{}%", (fx.stereo_width * 100.0).round() as u32));
+                        });
+                    });
+
+                // Right column: Fun & Space FX
+                egui::Frame::NONE
+                    .fill(SURFACE_CARD)
+                    .stroke(egui::Stroke::new(1.0, BORDER_SUBTLE))
+                    .corner_radius(8.0)
+                    .inner_margin(14.0)
+                    .show(&mut cols[1], |ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                        ui.set_min_height(card_h);
+                        ui.label(
+                            egui::RichText::new("FUN & SPACE FX")
+                                .small()
+                                .strong()
+                                .color(TEXT_MUTED),
+                        );
+
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Reverb:").color(TEXT_PRIMARY));
+                            dirty |= ui
+                                .add(egui::Slider::new(&mut fx.reverb, 0.0..=1.0).show_value(false))
+                                .changed();
+                            ui.label(format!("{}%", (fx.reverb * 100.0).round() as u32));
+                        });
+
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Echo / Delay:").color(TEXT_PRIMARY));
+                            dirty |= ui
+                                .add(egui::Slider::new(&mut fx.echo, 0.0..=1.0).show_value(false))
+                                .changed();
+                            ui.label(format!("{}%", (fx.echo * 100.0).round() as u32));
+                        });
+
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Robot Voice:").color(TEXT_PRIMARY));
+                            dirty |= ui
+                                .add(egui::Slider::new(&mut fx.robot, 0.0..=1.0).show_value(false))
+                                .changed();
+                            ui.label(format!("{}%", (fx.robot * 100.0).round() as u32));
+                        });
+
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Pitch Shift:").color(TEXT_PRIMARY));
+                            dirty |= ui
+                                .add(egui::Slider::new(&mut fx.pitch, -1.0..=1.0).show_value(false))
+                                .changed();
+                            ui.label(format!("{:+}%", (fx.pitch * 100.0).round() as i32));
+                        });
+
+                        dirty |= ui
+                            .checkbox(&mut fx.radio, "Walkie-Talkie / Radio (360-2700 Hz)")
+                            .changed();
+
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new("QUICK PRESETS")
+                                .small()
+                                .strong()
+                                .color(TEXT_MUTED),
+                        );
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button("Clear").clicked() {
+                                *fx = ChannelEffects::default();
+                                dirty = true;
+                            }
+                            if ui.button("Concert Hall").clicked() {
+                                *fx = ChannelEffects {
+                                    reverb: 0.65,
+                                    stereo_width: 1.25,
+                                    ..Default::default()
+                                };
+                                dirty = true;
+                            }
+                            if ui.button("Robot").clicked() {
+                                *fx = ChannelEffects {
+                                    robot: 0.85,
+                                    reverb: 0.25,
+                                    ..Default::default()
+                                };
+                                dirty = true;
+                            }
+                            if ui.button("Radio").clicked() {
+                                *fx = ChannelEffects {
+                                    radio: true,
+                                    compressor: true,
+                                    ..Default::default()
+                                };
+                                dirty = true;
+                            }
+                            if ui.button("Deep Voice").clicked() {
+                                *fx = ChannelEffects {
+                                    pitch: -0.65,
+                                    ..Default::default()
+                                };
+                                dirty = true;
+                            }
+                            if ui.button("Chipmunk").clicked() {
+                                *fx = ChannelEffects {
+                                    pitch: 0.70,
+                                    ..Default::default()
+                                };
+                                dirty = true;
+                            }
+                        });
+                    });
+            });
+
+            if dirty {
+                changed_fx = Some((ch.id.clone(), ch.effects.clone()));
+            }
+        });
+
+        if let Some((id, effects)) = changed_fx {
+            self.send(UiCommand::SetEffects { id, effects });
+        }
+    }
 }
 
 fn channel_accent(id: &str) -> egui::Color32 {
@@ -1047,6 +1300,15 @@ fn sidebar_nav_button(ui: &mut egui::Ui, label: &str, icon: NavIcon, active: boo
                     egui::vec2(3.0, h),
                 );
                 ui.painter().rect_filled(b, 1.0, fg);
+            }
+        }
+        NavIcon::Effects => {
+            for (dx, h) in [(-8.0, 6.0), (-3.0, 14.0), (2.0, 10.0), (7.0, 16.0)] {
+                let b = egui::Rect::from_center_size(
+                    egui::pos2(center.x + dx, center.y),
+                    egui::vec2(2.6, h),
+                );
+                ui.painter().rect_filled(b, 1.3, fg);
             }
         }
         NavIcon::Devices => {
