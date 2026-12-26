@@ -20,13 +20,29 @@ use tray_icon::{
     Icon, TrayIconBuilder, TrayIconEvent,
 };
 use windows::core::w;
+use windows::Win32::System::RemoteDesktop::{
+    ProcessIdToSessionId, WTSGetActiveConsoleSessionId,
+};
+use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, FindWindowW, GetSystemMetrics, PeekMessageW, SetForegroundWindow, ShowWindow,
     TranslateMessage, MSG, PM_REMOVE, SM_REMOTESESSION, SW_RESTORE,
 };
 
-fn is_rdp_session() -> bool {
-    unsafe { GetSystemMetrics(SM_REMOTESESSION) != 0 }
+fn is_inactive_session() -> bool {
+    unsafe {
+        if GetSystemMetrics(SM_REMOTESESSION) != 0 {
+            return true;
+        }
+        let mut my_session = 0u32;
+        if ProcessIdToSessionId(GetCurrentProcessId(), &mut my_session).is_ok() {
+            let active_console = WTSGetActiveConsoleSessionId();
+            if active_console != 0xFFFF_FFFF && my_session != active_console {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 struct DaemonChannel {
@@ -281,7 +297,7 @@ impl DaemonCore {
         mic_bridge.set_effects(mic_ch.effects.clone());
         mic_ch.bridge = Some(mic_bridge);
 
-        let rdp = is_rdp_session();
+        let inactive = is_inactive_session();
         let mut core = Self {
             endpoints,
             channels: vec![master_ch, game_ch, chat_ch, mic_ch],
@@ -296,10 +312,10 @@ impl DaemonCore {
             hid_devices: hid::list_steelseries_devices(),
             hid_poller: HidPoller::start(),
             hid_scan_ticks: 0,
-            rdp_standby: rdp,
+            rdp_standby: inactive,
         };
-        if rdp {
-            core.apply_rdp_standby(true);
+        if inactive {
+            core.apply_session_standby(true);
         } else {
             core.update_gains();
             core.sync_telemetry();
@@ -307,9 +323,10 @@ impl DaemonCore {
         core
     }
 
-    fn apply_rdp_standby(&mut self, rdp: bool) {
-        self.rdp_standby = rdp;
-        if rdp {
+    fn apply_session_standby(&mut self, standby: bool) {
+        self.rdp_standby = standby;
+        self.hid_poller.set_paused(standby);
+        if standby {
             for ch in &mut self.channels {
                 ch.peak = 0.0;
                 if let Some(bridge) = &ch.bridge {
@@ -325,6 +342,7 @@ impl DaemonCore {
             self.setup_status = SetupStatus::from_endpoints(&list);
             self.endpoints = list;
         }
+        self.hid_devices = hid::list_steelseries_devices();
         for ch in &self.channels {
             if !ch.is_master && !ch.is_capture {
                 if let Some(ref src) = ch.source_endpoint_id {
@@ -337,6 +355,8 @@ impl DaemonCore {
                 }
             }
             if let Some(bridge) = &ch.bridge {
+                bridge.set_preset(EqPreset::from_name(&ch.eq_preset));
+                bridge.set_effects(ch.effects.clone());
                 bridge.update_route(ch.route_config());
             }
         }
@@ -413,9 +433,9 @@ impl DaemonCore {
     }
 
     fn tick(&mut self) -> bool {
-        let rdp = is_rdp_session();
-        if rdp != self.rdp_standby {
-            self.apply_rdp_standby(rdp);
+        let inactive = is_inactive_session();
+        if inactive != self.rdp_standby {
+            self.apply_session_standby(inactive);
         }
         if self.rdp_standby {
             return true;
@@ -481,7 +501,7 @@ impl DaemonCore {
             .map(|c| {
                 let mut snap = c.snapshot();
                 if self.rdp_standby && !snap.is_master {
-                    snap.bridge_status = "RDP Standby".to_string();
+                    snap.bridge_status = "Standby (Inactive Session)".to_string();
                 }
                 snap
             })

@@ -98,6 +98,7 @@ pub fn probe_devices() {
 
 pub struct HidPoller {
     stop_flag: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
     chatmix_bits: Arc<AtomicU32>,
     chatmix_dirty: Arc<AtomicBool>,
     battery_pct: Arc<AtomicU32>, // u32::MAX = unknown/off
@@ -107,26 +108,33 @@ pub struct HidPoller {
 impl HidPoller {
     pub fn start() -> Self {
         let stop_flag = Arc::new(AtomicBool::new(false));
+        let paused = Arc::new(AtomicBool::new(false));
         let chatmix_bits = Arc::new(AtomicU32::new(0.0f32.to_bits()));
         let chatmix_dirty = Arc::new(AtomicBool::new(false));
         let battery_pct = Arc::new(AtomicU32::new(u32::MAX));
 
         let stop = Arc::clone(&stop_flag);
+        let pause_flag = Arc::clone(&paused);
         let cm_bits = Arc::clone(&chatmix_bits);
         let cm_dirty = Arc::clone(&chatmix_dirty);
         let bat = Arc::clone(&battery_pct);
 
         let handle = thread::spawn(move || {
-            run_hid_loop(stop, cm_bits, cm_dirty, bat);
+            run_hid_loop(stop, pause_flag, cm_bits, cm_dirty, bat);
         });
 
         Self {
             stop_flag,
+            paused,
             chatmix_bits,
             chatmix_dirty,
             battery_pct,
             handle: Some(handle),
         }
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Relaxed);
     }
 
     pub fn take_chatmix(&self) -> Option<f32> {
@@ -154,6 +162,7 @@ impl Drop for HidPoller {
 
 fn run_hid_loop(
     stop: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
     chatmix_bits: Arc<AtomicU32>,
     chatmix_dirty: Arc<AtomicBool>,
     battery_pct: Arc<AtomicU32>,
@@ -162,6 +171,10 @@ fn run_hid_loop(
     let mut last_chat: Option<u8> = None;
 
     while !stop.load(Ordering::Relaxed) {
+        if paused.load(Ordering::Relaxed) {
+            thread::sleep(Duration::from_millis(400));
+            continue;
+        }
         let Ok(api) = HidApi::new() else {
             thread::sleep(Duration::from_secs(2));
             continue;
